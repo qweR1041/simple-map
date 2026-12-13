@@ -1,88 +1,71 @@
 package com.simplemap.china.data
 
 import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
-import org.osmdroid.tileprovider.tilesource.XYTileSource
 import org.osmdroid.util.MapTileIndex
 
 /**
- * Verified, zero-API-key WGS-84 tile sources for Mainland China.
- * All layers use WGS-84 Web Mercator so GPS, OSM search, and OSRM routes align without offset.
+ * Mainland China direct-access (no proxy, no API key) tile sources via AutoNavi / Amap public CDN.
+ * Uses GCJ-02 projection; OsmMapCanvas automatically transforms WGS-84 <-> GCJ-02.
  */
 object ChinaTileSources {
 
-    /**
-     * ArcGIS REST tile source uses /{z}/{y}/{x} ordering instead of /{z}/{x}/{y}.
-     */
-    private class ArcGisTileSource(
+    private class AmapTileSource(
         name: String,
         minZoom: Int,
         maxZoom: Int,
-        baseUrls: Array<String>,
-        copyright: String
-    ) : OnlineTileSourceBase(name, minZoom, maxZoom, 256, ".jpg", baseUrls, copyright) {
+        private val urlTemplateSuffix: String,
+        baseUrls: Array<String>
+    ) : OnlineTileSourceBase(name, minZoom, maxZoom, 256, ".png", baseUrls, "© 高德地图") {
         override fun getTileURLString(pMapTileIndex: Long): String {
             val z = MapTileIndex.getZoom(pMapTileIndex)
-            val y = MapTileIndex.getY(pMapTileIndex)
             val x = MapTileIndex.getX(pMapTileIndex)
-            return "${baseUrl}$z/$y/$x"
+            val y = MapTileIndex.getY(pMapTileIndex)
+            return "${baseUrl}${urlTemplateSuffix}&x=$x&y=$y&z=$z"
         }
     }
 
-    val ESRI_STREET: OnlineTileSourceBase = ArcGisTileSource(
-        name = "EsriWorldStreet",
-        minZoom = 4,
+    val AMAP_STANDARD: OnlineTileSourceBase = AmapTileSource(
+        name = "AmapStandard",
+        minZoom = 3,
         maxZoom = 18,
+        urlTemplateSuffix = "appmaptile?lang=zh_cn&size=1&scale=1&style=8",
         baseUrls = arrayOf(
-            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/"
-        ),
-        copyright = "Tiles © Esri"
+            "https://webrd01.is.autonavi.com/",
+            "https://webrd02.is.autonavi.com/",
+            "https://webrd03.is.autonavi.com/",
+            "https://webrd04.is.autonavi.com/"
+        )
     )
 
-    val OSM_STANDARD: OnlineTileSourceBase = XYTileSource(
-        "OSMStandard",
-        4,
-        19,
-        256,
-        ".png",
-        arrayOf("https://tile.openstreetmap.org/"),
-        "© OpenStreetMap contributors"
-    )
-
-    val ESRI_LIGHT_GRAY: OnlineTileSourceBase = ArcGisTileSource(
-        name = "EsriLightGray",
-        minZoom = 4,
-        maxZoom = 16,
-        baseUrls = arrayOf(
-            "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/"
-        ),
-        copyright = "Tiles © Esri"
-    )
-
-    val ESRI_DARK_GRAY: OnlineTileSourceBase = ArcGisTileSource(
-        name = "EsriDarkGray",
-        minZoom = 4,
-        maxZoom = 16,
-        baseUrls = arrayOf(
-            "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/"
-        ),
-        copyright = "Tiles © Esri"
-    )
-
-    val ESRI_SATELLITE: OnlineTileSourceBase = ArcGisTileSource(
-        name = "EsriWorldImagery",
-        minZoom = 4,
+    val AMAP_DETAIL: OnlineTileSourceBase = AmapTileSource(
+        name = "AmapDetail",
+        minZoom = 3,
         maxZoom = 18,
+        urlTemplateSuffix = "appmaptile?lang=zh_cn&size=1&scale=1&style=7",
         baseUrls = arrayOf(
-            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/"
-        ),
-        copyright = "Tiles © Esri"
+            "https://wprd01.is.autonavi.com/",
+            "https://wprd02.is.autonavi.com/",
+            "https://wprd03.is.autonavi.com/",
+            "https://wprd04.is.autonavi.com/"
+        )
+    )
+
+    val AMAP_SATELLITE: OnlineTileSourceBase = AmapTileSource(
+        name = "AmapSatellite",
+        minZoom = 3,
+        maxZoom = 18,
+        urlTemplateSuffix = "appmaptile?style=6",
+        baseUrls = arrayOf(
+            "https://webst01.is.autonavi.com/",
+            "https://webst02.is.autonavi.com/",
+            "https://webst03.is.autonavi.com/",
+            "https://webst04.is.autonavi.com/"
+        )
     )
 
     fun forStyle(style: MapLayerStyle): OnlineTileSourceBase = when (style) {
-        MapLayerStyle.ESRI_STREET -> ESRI_STREET
-        MapLayerStyle.OSM_STANDARD -> OSM_STANDARD
-        MapLayerStyle.ESRI_LIGHT_GRAY -> ESRI_LIGHT_GRAY
-        MapLayerStyle.ESRI_DARK_GRAY -> ESRI_DARK_GRAY
-        MapLayerStyle.ESRI_SATELLITE -> ESRI_SATELLITE
+        MapLayerStyle.AMAP_STANDARD, MapLayerStyle.AMAP_DARK -> AMAP_STANDARD
+        MapLayerStyle.AMAP_DETAIL -> AMAP_DETAIL
+        MapLayerStyle.AMAP_SATELLITE -> AMAP_SATELLITE
     }
 }

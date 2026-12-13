@@ -1,6 +1,8 @@
 package com.simplemap.china.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -10,16 +12,17 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
- * Open geocoding & POI search strictly scoped to Mainland China.
- * Uses OpenStreetMap Nominatim as primary, Komoot Photon as fallback,
- * and LocalPoiDatabase for instant offline/local coverage.
+ * China-friendly geocoding & POI search.
+ * Uses short timeouts so blocked overseas servers never stall the UI:
+ * - Search: Instant local China seed DB + parallel Photon & Nominatim.
+ * - Reverse geocode: BigDataCloud (fast direct CDN, zero key) -> Nominatim -> Offline nearest city.
  */
 class GeocodingRepository(
     private val localDb: LocalPoiDatabase
 ) {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
         .build()
 
     private val userAgent = "SimpleMapChina/1.0 (https://github.com/qweR1041/simple-map)"
@@ -28,12 +31,16 @@ class GeocodingRepository(
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext emptyList()
 
-        val localMatches = localDb.search(trimmed, limit = 4)
-        val remoteMatches = searchNominatim(trimmed).ifEmpty {
-            searchPhoton(trimmed)
+        val localMatches = localDb.search(trimmed, limit = 6)
+
+        val remoteMatches = coroutineScope {
+            val photonDeferred = async { searchPhoton(trimmed) }
+            val nominatimDeferred = async { searchNominatim(trimmed) }
+            val photon = photonDeferred.await()
+            val nom = nominatimDeferred.await()
+            if (nom.isNotEmpty()) nom + photon else photon
         }
 
-        // Merge remote + local matches while deduplicating nearby items with identical names
         val combined = mutableListOf<PlaceResult>()
         val seenKeys = mutableSetOf<String>()
         for (item in remoteMatches + localMatches) {
@@ -47,55 +54,101 @@ class GeocodingRepository(
     }
 
     suspend fun reverseGeocode(coord: GeoCoordinate): PlaceResult = withContext(Dispatchers.IO) {
-        val fallback = PlaceResult(
+        // 1. Try BigDataCloud first (fast global CDN, direct access in Mainland China, zero API key)
+        reverseBigDataCloud(coord)?.let { return@withContext it }
+
+        // 2. Try Nominatim fallback
+        reverseNominatim(coord)?.let { return@withContext it }
+
+        // 3. Offline nearest city fallback
+        val nearest = localDb.nearestPlace(coord)
+        val offlineAddr = if (nearest != null) {
+            "${nearest.first.name}附近 · ${String.format("%.5f, %.5f", coord.lat, coord.lon)}"
+        } else {
+            String.format("%.5f, %.5f", coord.lat, coord.lon)
+        }
+        PlaceResult(
             id = "pin_${coord.lat}_${coord.lon}",
-            name = "地图选点",
-            address = String.format("%.5f, %.5f", coord.lat, coord.lon),
+            name = nearest?.first?.let { "${it.name}附近选点" } ?: "地图选点",
+            address = offlineAddr,
             lat = coord.lat,
             lon = coord.lon
         )
-
-        runCatching {
-            val url = "https://nominatim.openstreetmap.org/reverse".toHttpUrl().newBuilder()
-                .addQueryParameter("format", "jsonv2")
-                .addQueryParameter("lat", coord.lat.toString())
-                .addQueryParameter("lon", coord.lon.toString())
-                .addQueryParameter("accept-language", "zh-CN,zh")
-                .addQueryParameter("zoom", "18")
-                .build()
-
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", userAgent)
-                .build()
-
-            client.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching fallback
-                val body = resp.body?.string() ?: return@runCatching fallback
-                val json = JSONObject(body)
-                if (json.has("error")) return@runCatching fallback
-
-                val name = json.optString("name").takeIf { it.isNotBlank() }
-                    ?: json.optJSONObject("address")?.let { addr ->
-                        addr.optString("road")
-                            .ifBlank { addr.optString("suburb") }
-                            .ifBlank { addr.optString("city") }
-                            .ifBlank { addr.optString("county") }
-                    }?.takeIf { it.isNotBlank() }
-                    ?: "地图选点"
-
-                val displayName = formatChineseAddress(json.optString("display_name", ""))
-                PlaceResult(
-                    id = "rev_${json.optString("place_id", "${coord.lat}_${coord.lon}")}",
-                    name = name,
-                    address = displayName.ifBlank { fallback.address },
-                    lat = coord.lat,
-                    lon = coord.lon,
-                    category = json.optString("category", "")
-                )
-            }
-        }.getOrDefault(fallback)
     }
+
+    private fun reverseBigDataCloud(coord: GeoCoordinate): PlaceResult? = runCatching {
+        val url = "https://api.bigdatacloud.net/data/reverse-geocode-client".toHttpUrl().newBuilder()
+            .addQueryParameter("latitude", coord.lat.toString())
+            .addQueryParameter("longitude", coord.lon.toString())
+            .addQueryParameter("localityLanguage", "zh")
+            .build()
+
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", userAgent)
+            .build()
+
+        client.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            val body = resp.body?.string() ?: return@runCatching null
+            val json = JSONObject(body)
+            val province = json.optString("principalSubdivision", "")
+            val city = json.optString("city", "")
+            val locality = json.optString("locality", "")
+            val parts = listOf(province, city, locality).filter { it.isNotBlank() }.distinct()
+            if (parts.isEmpty()) return@runCatching null
+
+            val title = locality.ifBlank { city }.ifBlank { province }
+            PlaceResult(
+                id = "bdc_${coord.lat}_${coord.lon}",
+                name = title,
+                address = "${parts.joinToString(" · ")} (${String.format("%.4f, %.4f", coord.lat, coord.lon)})",
+                lat = coord.lat,
+                lon = coord.lon
+            )
+        }
+    }.getOrNull()
+
+    private fun reverseNominatim(coord: GeoCoordinate): PlaceResult? = runCatching {
+        val url = "https://nominatim.openstreetmap.org/reverse".toHttpUrl().newBuilder()
+            .addQueryParameter("format", "jsonv2")
+            .addQueryParameter("lat", coord.lat.toString())
+            .addQueryParameter("lon", coord.lon.toString())
+            .addQueryParameter("accept-language", "zh-CN,zh")
+            .addQueryParameter("zoom", "18")
+            .build()
+
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", userAgent)
+            .build()
+
+        client.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            val body = resp.body?.string() ?: return@runCatching null
+            val json = JSONObject(body)
+            if (json.has("error")) return@runCatching null
+
+            val name = json.optString("name").takeIf { it.isNotBlank() }
+                ?: json.optJSONObject("address")?.let { addr ->
+                    addr.optString("road")
+                        .ifBlank { addr.optString("suburb") }
+                        .ifBlank { addr.optString("city") }
+                        .ifBlank { addr.optString("county") }
+                }?.takeIf { it.isNotBlank() }
+                ?: return@runCatching null
+
+            val displayName = formatChineseAddress(json.optString("display_name", ""))
+            PlaceResult(
+                id = "rev_${json.optString("place_id", "${coord.lat}_${coord.lon}")}",
+                name = name,
+                address = displayName.ifBlank { String.format("%.5f, %.5f", coord.lat, coord.lon) },
+                lat = coord.lat,
+                lon = coord.lon,
+                category = json.optString("category", "")
+            )
+        }
+    }.getOrNull()
 
     private fun searchNominatim(query: String): List<PlaceResult> = runCatching {
         val url = "https://nominatim.openstreetmap.org/search".toHttpUrl().newBuilder()
@@ -189,12 +242,11 @@ class GeocodingRepository(
         }
     }.getOrDefault(emptyList())
 
-    /**
-     * Nominatim returns comma-separated small-to-large addresses; make them cleaner to read.
-     */
     private fun formatChineseAddress(raw: String): String {
         if (raw.isBlank()) return ""
-        val parts = raw.split(",").map { it.trim() }.filter { it.isNotBlank() && !it.all { c -> c.isDigit() } }
+        val parts = raw.split(",")
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.all { c -> c.isDigit() } }
         return parts.take(4).joinToString(" · ")
     }
 }

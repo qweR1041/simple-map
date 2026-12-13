@@ -10,14 +10,14 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Public OSRM routing client supporting driving, cycling, and walking across Mainland China.
- * Primary: routing.openstreetmap.de (dedicated car/bike/foot profiles).
- * Fallback: router.project-osrm.org.
+ * Uses short timeouts and automatically falls back to direct compass-bearing guidance
+ * if overseas public OSRM servers are unreachable without a proxy.
  */
 class RoutingRepository {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(7, TimeUnit.SECONDS)
         .build()
 
     private val userAgent = "SimpleMapChina/1.0 (https://github.com/qweR1041/simple-map)"
@@ -38,7 +38,67 @@ class RoutingRepository {
         val firstAttempt = fetchOsrmRoute(primaryUrl, origin, destination, mode)
         if (firstAttempt.isSuccess) return@withContext firstAttempt
 
-        fetchOsrmRoute(fallbackUrl, origin, destination, mode)
+        val secondAttempt = fetchOsrmRoute(fallbackUrl, origin, destination, mode)
+        if (secondAttempt.isSuccess) return@withContext secondAttempt
+
+        // Graceful fallback when public overseas routing servers cannot be reached directly
+        Result.success(buildStraightLineFallback(origin, destination, mode))
+    }
+
+    private fun buildStraightLineFallback(
+        origin: PlaceResult,
+        destination: PlaceResult,
+        mode: TravelMode
+    ): RouteResult {
+        val dist = ChinaBounds.distanceMeters(origin.coordinate, destination.coordinate)
+        val speedMps = when (mode) {
+            TravelMode.DRIVING -> 11.0  // ~40 km/h urban average
+            TravelMode.CYCLING -> 4.2   // ~15 km/h
+            TravelMode.WALKING -> 1.3   // ~4.7 km/h
+        }
+        val duration = (dist / speedMps).coerceAtLeast(60.0)
+        val bearing = ChinaBounds.bearingDegrees(origin.coordinate, destination.coordinate)
+        val dirText = bearingToChineseDirection(bearing)
+
+        val steps = listOf(
+            RouteStep(
+                index = 0,
+                instruction = "向${dirText}方向前往${destination.name}（直线引导）",
+                roadName = "",
+                distanceMeters = dist,
+                durationSeconds = duration,
+                maneuverLocation = origin.coordinate,
+                iconType = ManeuverIconType.DEPART,
+                geometry = listOf(origin.coordinate, destination.coordinate)
+            ),
+            RouteStep(
+                index = 1,
+                instruction = "到达目的地${destination.name}",
+                roadName = "",
+                distanceMeters = 0.0,
+                durationSeconds = 0.0,
+                maneuverLocation = destination.coordinate,
+                iconType = ManeuverIconType.ARRIVE,
+                geometry = listOf(destination.coordinate)
+            )
+        )
+
+        return RouteResult(
+            origin = origin,
+            destination = destination,
+            mode = mode,
+            distanceMeters = dist,
+            durationSeconds = duration,
+            polyline = listOf(origin.coordinate, destination.coordinate),
+            steps = steps,
+            isStraightLineFallback = true
+        )
+    }
+
+    private fun bearingToChineseDirection(bearing: Float): String {
+        val dirs = arrayOf("正北", "东北", "正东", "东南", "正南", "西南", "正西", "西北")
+        val idx = (((bearing + 22.5f) % 360f) / 45f).toInt().coerceIn(0, 7)
+        return dirs[idx]
     }
 
     private fun fetchOsrmRoute(
@@ -59,7 +119,7 @@ class RoutingRepository {
             val body = resp.body?.string() ?: error("路线返回数据为空")
             val json = JSONObject(body)
             if (json.optString("code") != "Ok") {
-                error("未找到可行路线，请检查起终点是否位于道路附近")
+                error("未找到可行路线")
             }
 
             val routes = json.optJSONArray("routes")
@@ -113,7 +173,8 @@ class RoutingRepository {
                 distanceMeters = totalDistance,
                 durationSeconds = totalDuration,
                 polyline = geometryCoords,
-                steps = steps
+                steps = steps,
+                isStraightLineFallback = false
             )
         }
     }

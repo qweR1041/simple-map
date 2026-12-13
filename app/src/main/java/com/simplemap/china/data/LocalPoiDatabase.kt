@@ -5,7 +5,7 @@ import org.json.JSONArray
 
 /**
  * Bundled offline index of major Mainland China cities, hubs, and landmarks.
- * Provides zero-latency search suggestions and offline fallback.
+ * Provides zero-latency search suggestions and offline nearest-place fallback.
  */
 class LocalPoiDatabase(context: Context) {
 
@@ -48,5 +48,18 @@ class LocalPoiDatabase(context: Context) {
             }
             .sortedByDescending { it.name.lowercase().startsWith(q) }
             .take(limit)
+    }
+
+    fun nearestPlace(coord: GeoCoordinate): Pair<PlaceResult, Double>? {
+        var best: PlaceResult? = null
+        var bestDist = Double.MAX_VALUE
+        for (p in places) {
+            val d = ChinaBounds.distanceMeters(coord, p.coordinate)
+            if (d < bestDist) {
+                bestDist = d
+                best = p
+            }
+        }
+        return best?.let { it to bestDist }
     }
 }

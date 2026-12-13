@@ -27,13 +27,14 @@ enum class TravelMode(
 
 enum class MapLayerStyle(
     val label: String,
-    val isDark: Boolean
+    val isDark: Boolean,
+    val isGcj02: Boolean = true,
+    val applyDarkFilter: Boolean = false
 ) {
-    ESRI_STREET("极简街道", false),
-    OSM_STANDARD("标准中文", false),
-    ESRI_LIGHT_GRAY("极简浅灰", false),
-    ESRI_DARK_GRAY("暗夜模式", true),
-    ESRI_SATELLITE("卫星影像", true)
+    AMAP_STANDARD("极简标准", isDark = false, isGcj02 = true, applyDarkFilter = false),
+    AMAP_DETAIL("详细地标", isDark = false, isGcj02 = true, applyDarkFilter = false),
+    AMAP_DARK("暗夜模式", isDark = true, isGcj02 = true, applyDarkFilter = true),
+    AMAP_SATELLITE("卫星影像", isDark = true, isGcj02 = true, applyDarkFilter = false)
 }
 
 enum class ManeuverIconType {
@@ -68,7 +69,8 @@ data class RouteResult(
     val distanceMeters: Double,
     val durationSeconds: Double,
     val polyline: List<GeoCoordinate>,
-    val steps: List<RouteStep>
+    val steps: List<RouteStep>,
+    val isStraightLineFallback: Boolean = false
 )
 
 data class NavigationProgress(

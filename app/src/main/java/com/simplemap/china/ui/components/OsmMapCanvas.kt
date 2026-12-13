@@ -1,10 +1,12 @@
 package com.simplemap.china.ui.components
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.drawable.BitmapDrawable
-import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -19,6 +21,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.simplemap.china.data.ChinaBounds
 import com.simplemap.china.data.ChinaTileSources
+import com.simplemap.china.data.CoordinateTransform
 import com.simplemap.china.data.GeoCoordinate
 import com.simplemap.china.data.MapLayerStyle
 import com.simplemap.china.data.PlaceResult
@@ -48,13 +51,32 @@ fun OsmMapCanvas(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestLongPress by rememberUpdatedState(onMapLongPress)
+    val latestLayerStyle by rememberUpdatedState(layerStyle)
+
+    fun toMapGeoPoint(wgs: GeoCoordinate, isGcj02: Boolean): GeoPoint {
+        val c = if (isGcj02) CoordinateTransform.wgs84ToGcj02(wgs) else wgs
+        return GeoPoint(c.lat, c.lon)
+    }
+
+    val darkTileFilter = remember {
+        // Sleek dark-slate inversion filter for domestic tile layers
+        val matrix = ColorMatrix(
+            floatArrayOf(
+                -0.88f, 0f, 0f, 0f, 238f,
+                0f, -0.88f, 0f, 0f, 240f,
+                0f, 0f, -0.82f, 0f, 248f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        ColorMatrixColorFilter(matrix)
+    }
 
     val mapView = remember {
         MapView(context).apply {
             setMultiTouchControls(true)
             zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
             minZoomLevel = ChinaBounds.MIN_ZOOM
-            maxZoomLevel = ChinaBounds.MAX_ZOOM
+            maxZoomLevel = 18.0
             isTilesScaledToDpi = true
             setScrollableAreaLimitDouble(
                 BoundingBox(
@@ -66,9 +88,7 @@ fun OsmMapCanvas(
             )
             setTileSource(ChinaTileSources.forStyle(layerStyle))
             controller.setZoom(ChinaBounds.DEFAULT_ZOOM)
-            controller.setCenter(
-                GeoPoint(ChinaBounds.DEFAULT_CENTER.lat, ChinaBounds.DEFAULT_CENTER.lon)
-            )
+            controller.setCenter(toMapGeoPoint(ChinaBounds.DEFAULT_CENTER, layerStyle.isGcj02))
 
             // Enable two-finger map rotation
             val rotationOverlay = RotationGestureOverlay(this).apply {
@@ -76,11 +96,19 @@ fun OsmMapCanvas(
             }
             overlays.add(rotationOverlay)
 
-            // Long-press to drop pin and reverse-geocode
+            // Long-press to drop pin (convert GCJ-02 map tap back to WGS-84)
             val eventsOverlay = MapEventsOverlay(object : MapEventsReceiver {
                 override fun singleTapConfirmedHelper(p: GeoPoint?): Boolean = false
                 override fun longPressHelper(p: GeoPoint?): Boolean {
-                    p?.let { latestLongPress(GeoCoordinate(it.latitude, it.longitude)) }
+                    p?.let {
+                        val tapped = GeoCoordinate(it.latitude, it.longitude)
+                        val wgs = if (latestLayerStyle.isGcj02) {
+                            CoordinateTransform.gcj02ToWgs84(tapped)
+                        } else {
+                            tapped
+                        }
+                        latestLongPress(wgs)
+                    }
                     return true
                 }
             })
@@ -98,7 +126,6 @@ fun OsmMapCanvas(
         createCircleDrawable(context.resources, 44, AndroidColor.parseColor("#DC2626"), AndroidColor.WHITE, 7f)
     }
 
-    // Lifecycle management for osmdroid MapView
     DisposableEffect(lifecycleOwner, mapView) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -114,38 +141,42 @@ fun OsmMapCanvas(
         }
     }
 
-    // Switch map tile layer
+    // Switch map tile layer & dark filter
     LaunchedEffect(layerStyle) {
         val target = ChinaTileSources.forStyle(layerStyle)
         if (mapView.tileProvider.tileSource.name() != target.name()) {
             mapView.setTileSource(target)
-            mapView.invalidate()
         }
+        mapView.overlayManager.tilesOverlay.setColorFilter(
+            if (layerStyle.applyDarkFilter) darkTileFilter else null
+        )
+        mapView.invalidate()
     }
 
-    // Execute camera commands
+    // Execute camera commands with automatic WGS-84 -> GCJ-02 alignment
     LaunchedEffect(cameraCommand?.id) {
         val cmd = cameraCommand ?: return@LaunchedEffect
+        val useGcj = layerStyle.isGcj02
         when {
             cmd.resetNorth -> {
                 mapView.mapOrientation = 0f
             }
             cmd.zoomDelta != null -> {
                 val targetZoom = (mapView.zoomLevelDouble + cmd.zoomDelta)
-                    .coerceIn(ChinaBounds.MIN_ZOOM, ChinaBounds.MAX_ZOOM)
+                    .coerceIn(ChinaBounds.MIN_ZOOM, 18.0)
                 mapView.controller.animateTo(mapView.mapCenter, targetZoom, 250L)
             }
             !cmd.boundingBox.isNullOrEmpty() -> {
-                val geoPoints = cmd.boundingBox.map { GeoPoint(it.lat, it.lon) }
+                val geoPoints = cmd.boundingBox.map { toMapGeoPoint(it, useGcj) }
                 val box = BoundingBox.fromGeoPointsSafe(geoPoints)
                 mapView.post {
                     mapView.zoomToBoundingBox(box, true, 120)
                 }
             }
             cmd.center != null -> {
-                val pt = GeoPoint(cmd.center.lat, cmd.center.lon)
+                val pt = toMapGeoPoint(cmd.center, useGcj)
                 if (cmd.zoom != null) {
-                    mapView.controller.animateTo(pt, cmd.zoom, 420L)
+                    mapView.controller.animateTo(pt, cmd.zoom.coerceAtMost(18.0), 420L)
                 } else {
                     mapView.controller.animateTo(pt)
                 }
@@ -154,20 +185,18 @@ fun OsmMapCanvas(
         onCameraCommandConsumed()
     }
 
-    // Sync route polyline & markers
+    // Sync route polyline & markers with automatic WGS-84 -> GCJ-02 alignment
     LaunchedEffect(userLocation, selectedPlace, activeRoute, layerStyle) {
-        // Keep base overlays (RotationGestureOverlay + MapEventsOverlay)
         val baseCount = 2
         while (mapView.overlays.size > baseCount) {
             mapView.overlays.removeAt(mapView.overlays.lastIndex)
         }
+        val useGcj = layerStyle.isGcj02
 
-        // Route polyline
         activeRoute?.let { route ->
             if (route.polyline.size >= 2) {
-                val geoPts = route.polyline.map { GeoPoint(it.lat, it.lon) }
+                val geoPts = route.polyline.map { toMapGeoPoint(it, useGcj) }
 
-                // Outer casing for contrast
                 val casing = Polyline(mapView).apply {
                     setPoints(geoPts)
                     outlinePaint.color = if (layerStyle.isDark) {
@@ -191,9 +220,8 @@ fun OsmMapCanvas(
                 mapView.overlays.add(line)
             }
 
-            // Destination marker
             val destMarker = Marker(mapView).apply {
-                position = GeoPoint(route.destination.lat, route.destination.lon)
+                position = toMapGeoPoint(route.destination.coordinate, useGcj)
                 setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                 icon = destDrawable
                 title = route.destination.name
@@ -202,10 +230,9 @@ fun OsmMapCanvas(
             mapView.overlays.add(destMarker)
         }
 
-        // Selected place marker (when not showing route)
         if (activeRoute == null && selectedPlace != null) {
             val placeMarker = Marker(mapView).apply {
-                position = GeoPoint(selectedPlace.lat, selectedPlace.lon)
+                position = toMapGeoPoint(selectedPlace.coordinate, useGcj)
                 setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                 icon = pinDrawable
                 title = selectedPlace.name
@@ -214,10 +241,9 @@ fun OsmMapCanvas(
             mapView.overlays.add(placeMarker)
         }
 
-        // User location dot
         userLocation?.let { loc ->
             val userMarker = Marker(mapView).apply {
-                position = GeoPoint(loc.lat, loc.lon)
+                position = toMapGeoPoint(loc, useGcj)
                 setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                 icon = userDotDrawable
                 setInfoWindow(null)

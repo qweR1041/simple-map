@@ -35,7 +35,7 @@ data class CameraCommand(
 )
 
 data class MapUiState(
-    val layerStyle: MapLayerStyle = MapLayerStyle.ESRI_STREET,
+    val layerStyle: MapLayerStyle = MapLayerStyle.AMAP_STANDARD,
     val userLocation: GeoCoordinate? = null,
     val userBearing: Float = 0f,
     val isFollowingUser: Boolean = false,
@@ -327,6 +327,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isRouting = false,
                         activeRoute = route,
+                        statusMessage = if (route.isStraightLineFallback) "公开路径服务连接超时，已切换为直线方位引导" else null,
                         cameraCommand = CameraCommand(boundingBox = route.polyline)
                     )
                 }
