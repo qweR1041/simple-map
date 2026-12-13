@@ -35,7 +35,7 @@ data class CameraCommand(
 )
 
 data class MapUiState(
-    val layerStyle: MapLayerStyle = MapLayerStyle.MINIMAL_LIGHT,
+    val layerStyle: MapLayerStyle = MapLayerStyle.ESRI_STREET,
     val userLocation: GeoCoordinate? = null,
     val userBearing: Float = 0f,
     val isFollowingUser: Boolean = false,

@@ -2,41 +2,40 @@ package com.simplemap.china.data
 
 import org.osmdroid.tileprovider.tilesource.OnlineTileSourceBase
 import org.osmdroid.tileprovider.tilesource.XYTileSource
+import org.osmdroid.util.MapTileIndex
 
 /**
- * Open, zero-API-key WGS-84 tile sources suitable for Mainland China.
- * All tile sources use WGS-84 Web Mercator so GPS, OSM search, and OSRM routes align cleanly.
+ * Verified, zero-API-key WGS-84 tile sources for Mainland China.
+ * All layers use WGS-84 Web Mercator so GPS, OSM search, and OSRM routes align without offset.
  */
 object ChinaTileSources {
 
-    val CARTO_POSITRON: OnlineTileSourceBase = XYTileSource(
-        "CartoPositron",
-        4,
-        19,
-        256,
-        ".png",
-        arrayOf(
-            "https://a.basemaps.cartocdn.com/light_all/",
-            "https://b.basemaps.cartocdn.com/light_all/",
-            "https://c.basemaps.cartocdn.com/light_all/",
-            "https://d.basemaps.cartocdn.com/light_all/"
-        ),
-        "© OpenStreetMap contributors, © CARTO"
-    )
+    /**
+     * ArcGIS REST tile source uses /{z}/{y}/{x} ordering instead of /{z}/{x}/{y}.
+     */
+    private class ArcGisTileSource(
+        name: String,
+        minZoom: Int,
+        maxZoom: Int,
+        baseUrls: Array<String>,
+        copyright: String
+    ) : OnlineTileSourceBase(name, minZoom, maxZoom, 256, ".jpg", baseUrls, copyright) {
+        override fun getTileURLString(pMapTileIndex: Long): String {
+            val z = MapTileIndex.getZoom(pMapTileIndex)
+            val y = MapTileIndex.getY(pMapTileIndex)
+            val x = MapTileIndex.getX(pMapTileIndex)
+            return "${baseUrl}$z/$y/$x"
+        }
+    }
 
-    val CARTO_VOYAGER: OnlineTileSourceBase = XYTileSource(
-        "CartoVoyager",
-        4,
-        19,
-        256,
-        ".png",
-        arrayOf(
-            "https://a.basemaps.cartocdn.com/rastertiles/voyager/",
-            "https://b.basemaps.cartocdn.com/rastertiles/voyager/",
-            "https://c.basemaps.cartocdn.com/rastertiles/voyager/",
-            "https://d.basemaps.cartocdn.com/rastertiles/voyager/"
+    val ESRI_STREET: OnlineTileSourceBase = ArcGisTileSource(
+        name = "EsriWorldStreet",
+        minZoom = 4,
+        maxZoom = 18,
+        baseUrls = arrayOf(
+            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/"
         ),
-        "© OpenStreetMap contributors, © CARTO"
+        copyright = "Tiles © Esri"
     )
 
     val OSM_STANDARD: OnlineTileSourceBase = XYTileSource(
@@ -49,25 +48,41 @@ object ChinaTileSources {
         "© OpenStreetMap contributors"
     )
 
-    val CARTO_DARK: OnlineTileSourceBase = XYTileSource(
-        "CartoDark",
-        4,
-        19,
-        256,
-        ".png",
-        arrayOf(
-            "https://a.basemaps.cartocdn.com/dark_all/",
-            "https://b.basemaps.cartocdn.com/dark_all/",
-            "https://c.basemaps.cartocdn.com/dark_all/",
-            "https://d.basemaps.cartocdn.com/dark_all/"
+    val ESRI_LIGHT_GRAY: OnlineTileSourceBase = ArcGisTileSource(
+        name = "EsriLightGray",
+        minZoom = 4,
+        maxZoom = 16,
+        baseUrls = arrayOf(
+            "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/"
         ),
-        "© OpenStreetMap contributors, © CARTO"
+        copyright = "Tiles © Esri"
+    )
+
+    val ESRI_DARK_GRAY: OnlineTileSourceBase = ArcGisTileSource(
+        name = "EsriDarkGray",
+        minZoom = 4,
+        maxZoom = 16,
+        baseUrls = arrayOf(
+            "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/"
+        ),
+        copyright = "Tiles © Esri"
+    )
+
+    val ESRI_SATELLITE: OnlineTileSourceBase = ArcGisTileSource(
+        name = "EsriWorldImagery",
+        minZoom = 4,
+        maxZoom = 18,
+        baseUrls = arrayOf(
+            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/"
+        ),
+        copyright = "Tiles © Esri"
     )
 
     fun forStyle(style: MapLayerStyle): OnlineTileSourceBase = when (style) {
-        MapLayerStyle.MINIMAL_LIGHT -> CARTO_POSITRON
-        MapLayerStyle.VOYAGER -> CARTO_VOYAGER
+        MapLayerStyle.ESRI_STREET -> ESRI_STREET
         MapLayerStyle.OSM_STANDARD -> OSM_STANDARD
-        MapLayerStyle.MINIMAL_DARK -> CARTO_DARK
+        MapLayerStyle.ESRI_LIGHT_GRAY -> ESRI_LIGHT_GRAY
+        MapLayerStyle.ESRI_DARK_GRAY -> ESRI_DARK_GRAY
+        MapLayerStyle.ESRI_SATELLITE -> ESRI_SATELLITE
     }
 }

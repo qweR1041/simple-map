@@ -29,10 +29,11 @@ enum class MapLayerStyle(
     val label: String,
     val isDark: Boolean
 ) {
-    MINIMAL_LIGHT("极简浅色", false),
-    VOYAGER("柔和街道", false),
+    ESRI_STREET("极简街道", false),
     OSM_STANDARD("标准中文", false),
-    MINIMAL_DARK("暗夜模式", true)
+    ESRI_LIGHT_GRAY("极简浅灰", false),
+    ESRI_DARK_GRAY("暗夜模式", true),
+    ESRI_SATELLITE("卫星影像", true)
 }
 
 enum class ManeuverIconType {
